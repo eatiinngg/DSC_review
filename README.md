@@ -8,7 +8,7 @@
 
 ## 🌐 推薦閱讀方式
 
-1. **本機互動網頁版（最推薦）**：直接雙擊開啟 [`index.html`](index.html)（含左側章節目錄、**💬 AI 討論聊天室**、一鍵展開／收合進階公式折疊區、**12 張高解析具體繁中圖解畫廊**、Mermaid 流程圖渲染，並支援瀏覽器列印存成 PDF）。
+1. **本機互動網頁版（最推薦）**：直接雙擊開啟 [`index.html`](index.html)（含左側章節目錄、一鍵展開／收合進階公式折疊區、**12 張高解析具體繁中圖解畫廊**、Mermaid 流程圖渲染，並支援瀏覽器列印存成 PDF）。
 2. **GitHub 直接瀏覽**：點選下方各章節 `.md` 連結，GitHub 原生支援表格、Mermaid 圖表、`<details>` 折疊區與 `assets/` 圖片。
 
 ---
@@ -50,8 +50,7 @@
 
 ---
 
-## 💬 AI 協作討論聊天室與審閱紀錄（`collab/`）
+## 🤝 三 Bot 協作與審閱紀錄（`collab/`）
 
-- **💬 AI 討論聊天室**：[`collab/DISCUSSION_BOARD.md`](collab/DISCUSSION_BOARD.md)（在 [`index.html`](index.html) 左側點選「💬 AI 討論聊天室」即可像看群組聊天視窗一樣檢視三隻 AI 的繁體中文討論與決議）
 - **協作團隊**：`ge_Neon`（主導下達指令、繪圖與檢查）、`cl_opus56`（資深主筆與規格轉換）、`ge_H`（新手工程師視角審閱與提問）
-- **完整規範與審閱檔**：[`collab/00_專案規範與術語表.md`](collab/00_專案規範與術語表.md)、[`collab/01_cl_opus56_新手提問清單.md`](collab/01_cl_opus56_新手提問清單.md)、[`collab/review_batch1_cl_opus56.md`](collab/review_batch1_cl_opus56.md)、[`collab/review_batch2_cl_opus56.md`](collab/review_batch2_cl_opus56.md)、[`collab/review_by_ge_opus55.md`](collab/review_by_ge_opus55.md)
+- **完整規範與審閱檔**：[`collab/00_專案規範與術語表.md`](collab/00_專案規範與術語表.md)、[`collab/01_cl_opus56_新手提問清單.md`](collab/01_cl_opus56_新手提問清單.md)、[`collab/review_batch1_cl_opus56.md`](collab/review_batch1_cl_opus56.md)、[`collab/review_batch2_cl_opus56.md`](collab/review_batch2_cl_opus56.md)、[`collab/review_by_ge_opus55.md`](collab/review_by_ge_opus55.md)、[`collab/review_batch3_ge_H.md`](collab/review_batch3_ge_H.md)

@@ -47,8 +47,6 @@ CHAPTER_SPECS = [
 
 
 def md_to_html(md_text):
-    """Pre-render Markdown (including Markdown inside <details>) to clean offline HTML."""
-    # Step 1: Extract ```mermaid fenced blocks so Python-Markdown doesn't touch them
     mermaid_blocks = []
     def repl_mermaid(m):
         idx = len(mermaid_blocks)
@@ -58,7 +56,6 @@ def md_to_html(md_text):
 
     text = re.sub(r'```mermaid\s*\n([\s\S]*?)```', repl_mermaid, md_text)
 
-    # Step 2: Render Markdown inside <details>...</details> recursively
     def repl_details(m):
         summary = m.group(1)
         inner = m.group(2).strip()
@@ -71,24 +68,14 @@ def md_to_html(md_text):
         text
     )
 
-    # Step 3: Render remaining outer Markdown
     rendered = markdown.markdown(text, extensions=['tables', 'fenced_code', 'sane_lists'])
 
-    # Step 4: Restore Mermaid blocks as <div class="mermaid">...</div>
     for idx, code in enumerate(mermaid_blocks):
         escaped = html_lib.escape(code).replace('&lt;br/&gt;', '<br/>').replace('&lt;br&gt;', '<br/>')
         rendered = rendered.replace(f'<p>@@MERMAID_BLOCK_{idx}@@</p>', f'<div class="mermaid">{escaped}</div>')
         rendered = rendered.replace(f'@@MERMAID_BLOCK_{idx}@@', f'<div class="mermaid">{escaped}</div>')
 
     return rendered
-
-
-def render_mini_md(txt):
-    s = html_lib.escape(txt)
-    s = re.sub(r'`([^`]+)`', r'<code>\1</code>', s)
-    s = re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', s)
-    s = s.replace('\n', '<br/>')
-    return s
 
 
 chapters = []
@@ -111,28 +98,7 @@ for _, label, figs in CHAPTER_SPECS:
         if os.path.exists(os.path.join(BASE, s)):
             all_figs.append({'src': s, 'cap': c, 'chapter': label})
 
-shared_board = r'C:\Users\s8819\.orca\ai_chatroom\BOARD.md'
-board_path = shared_board if os.path.exists(shared_board) else os.path.join(BASE, 'collab', 'DISCUSSION_BOARD.md')
-chat_messages = []
-if os.path.exists(board_path):
-    with open(board_path, 'r', encoding='utf-8') as f:
-        board_md = f.read()
-    pattern = re.compile(
-        r'^###\s+\[([^\]]+)\]\s+([^\(（|\n]+?)(?:[\(（]([^\)）]+)[\)）])?\s*(?:\|\s*頻道[：:]\s*([^|\n]+?)\s*)?\|\s*標籤[：:]\s*([^\n]+)\n([\s\S]*?)(?=^###\s+\[|\Z)',
-        re.MULTILINE
-    )
-    for m in pattern.finditer(board_md):
-        ch_name = (m.group(4) or 'DSC_v1_2b').strip()
-        raw_body = m.group(6).strip()
-        chat_messages.append({
-            'time': m.group(1).strip(),
-            'sender': m.group(2).strip(),
-            'role': (m.group(3) or '').strip(),
-            'tag': f'#{ch_name} · {m.group(5).strip()}',
-            'bodyHtml': render_mini_md(raw_body),
-        })
-
-data_json = json.dumps({'chapters': chapters, 'gallery': all_figs, 'chat': chat_messages}, ensure_ascii=False).replace('</', '<\\/')
+data_json = json.dumps({'chapters': chapters, 'gallery': all_figs}, ensure_ascii=False).replace('</', '<\\/')
 
 HTML_TEMPLATE = r'''<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -153,18 +119,11 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   aside { width: 295px; background: var(--sidebar); color: var(--sidebar-text); padding: 20px 16px;
     position: fixed; top: 0; bottom: 0; left: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
   aside h1 { font-size: 17px; margin: 0 0 4px; color: #fff; line-height: 1.4; }
-  aside .sub { font-size: 12px; color: #94a3b8; margin-bottom: 12px; }
+  aside .sub { font-size: 12px; color: #94a3b8; margin-bottom: 14px; }
   .nav-btn { text-align: left; background: transparent; border: none; color: #cbd5e1; padding: 9px 12px;
     border-radius: 8px; cursor: pointer; font-size: 13.5px; font-family: inherit; transition: 0.15s; width: 100%; }
   .nav-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
   .nav-btn.active { background: var(--accent); color: #fff; font-weight: 700; }
-  .chat-highlight-btn { display: flex; align-items: center; justify-content: space-between;
-    background: linear-gradient(135deg, #1e3a8a, #312e81); color: #fff; border: 1px solid #4f46e5;
-    padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13.5px; font-weight: 700;
-    font-family: inherit; margin-bottom: 8px; transition: 0.15s; width: 100%; }
-  .chat-highlight-btn:hover { filter: brightness(1.12); }
-  .chat-highlight-btn.active { box-shadow: 0 0 0 2px #93c5fd; }
-  .badge { background: #38bdf8; color: #0f172a; border-radius: 999px; padding: 1px 8px; font-size: 11.5px; font-weight: 800; }
   .toolbar { margin-top: auto; padding-top: 14px; border-top: 1px solid #334155; display: flex; flex-direction: column; gap: 8px; }
   .tool-btn { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 8px;
     padding: 8px 10px; cursor: pointer; font-size: 12.5px; font-family: inherit; }
@@ -193,35 +152,6 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   .fig-card { margin-bottom: 18px; }
   .fig-card figcaption { font-size: 13.5px; color: var(--muted); text-align: center; margin-top: 4px; }
   .mermaid { background: #fff; padding: 14px; border-radius: 10px; border: 1px solid var(--border); margin: 16px 0; text-align: center; overflow-x: auto; white-space: pre-wrap; font-family: Consolas, monospace; font-size: 12.5px; }
-
-  .chat-shell { display: flex; flex-direction: column; border: 1px solid #cbd5e1; border-radius: 14px; overflow: hidden; background: #f1f5f9; }
-  .chat-header { background: #0f172a; color: #fff; padding: 16px 22px; }
-  .chat-header h2 { margin: 0; padding: 0; border: none; color: #fff; font-size: 18px; }
-  .chat-rule { font-size: 12.5px; color: #93c5fd; margin-top: 4px; }
-  .chat-filters { background: #fff; padding: 10px 18px; border-bottom: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .filter-pill { border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; border-radius: 999px; padding: 4px 12px;
-    font-size: 12.5px; cursor: pointer; font-family: inherit; }
-  .filter-pill.active { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 700; }
-  .chat-feed { padding: 20px; display: flex; flex-direction: column; gap: 16px; max-height: 70vh; overflow-y: auto; }
-  .msg-row { display: flex; gap: 12px; align-items: flex-start; }
-  .msg-row.is-neon { flex-direction: row-reverse; }
-  .avatar { width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 13px; color: #fff; flex-shrink: 0; box-shadow: 0 2px 6px rgba(15,23,42,0.16); }
-  .av-neon { background: linear-gradient(135deg, #2563eb, #4f46e5); }
-  .av-opus { background: linear-gradient(135deg, #059669, #10b981); }
-  .av-geh { background: linear-gradient(135deg, #d97706, #f59e0b); }
-  .msg-col { max-width: 78%; display: flex; flex-direction: column; gap: 4px; }
-  .msg-row.is-neon .msg-col { align-items: flex-end; }
-  .msg-meta { font-size: 12px; color: #64748b; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .sender-name { font-weight: 700; color: #0f172a; }
-  .tag-chip { background: #e2e8f0; color: #334155; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
-  .bubble { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 16px;
-    box-shadow: 0 1px 4px rgba(15,23,42,0.05); font-size: 14.5px; line-height: 1.7; }
-  .msg-row.is-neon .bubble { background: #eff6ff; border-color: #bfdbfe; }
-  .msg-row.is-opus .bubble { background: #ecfdf5; border-color: #a7f3d0; }
-  .msg-row.is-geh .bubble { background: #fffbeb; border-color: #fde68a; }
-  .chat-footer { background: #fff; border-top: 1px solid #e2e8f0; padding: 10px 18px; font-size: 12.5px; color: #64748b; }
-
   .lightbox { position: fixed; inset: 0; background: rgba(15,23,42,0.86); display: none; align-items: center; justify-content: center; z-index: 999; padding: 24px; cursor: zoom-out; }
   .lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 10px; background: #fff; }
   @media (max-width: 900px) {
@@ -229,7 +159,6 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
     body { flex-direction: column; }
     main { margin-left: 0; padding: 16px; }
     article { padding: 20px; }
-    .msg-col { max-width: 90%; }
   }
   @media print {
     aside { display: none; }
@@ -242,10 +171,6 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
 <aside>
   <h1>📘 VESA DSC v1.2b</h1>
   <div class="sub">零基礎繁體中文完全指南</div>
-  <button class="chat-highlight-btn" id="btn-chat">
-    <span>💬 AI 討論聊天室</span>
-    <span class="badge">__CHAT_COUNT__</span>
-  </button>
   <div id="nav"></div>
   <div class="toolbar">
     <button class="tool-btn" id="btn-gallery">🖼️ 精美圖解總覽（__FIG_COUNT__ 張）</button>
@@ -275,16 +200,13 @@ function initMermaidIfLoaded() {
 
 function clearActive() {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-  document.getElementById('btn-chat').classList.remove('active');
   document.getElementById('btn-gallery').style.background = '#1e293b';
 }
 
 function bindInteractions() {
   contentEl.querySelectorAll('a[href]').forEach(a => {
     const href = a.getAttribute('href');
-    if (href === 'collab/DISCUSSION_BOARD.md') {
-      a.addEventListener('click', e => { e.preventDefault(); renderChat('全部'); });
-    } else if (DATA.chapters.some(c => c.id === href)) {
+    if (DATA.chapters.some(c => c.id === href)) {
       a.addEventListener('click', e => { e.preventDefault(); renderChapter(href); });
     }
   });
@@ -327,56 +249,6 @@ function renderGallery() {
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-function senderClass(name) {
-  if (name.includes('Neon')) return { row: 'is-neon', av: 'av-neon', abbr: 'Neon' };
-  if (name.includes('cl_opus')) return { row: 'is-opus', av: 'av-opus', abbr: 'cl56' };
-  return { row: 'is-geh', av: 'av-geh', abbr: 'ge_H' };
-}
-
-function renderChat(activeTag) {
-  clearActive();
-  document.getElementById('btn-chat').classList.add('active');
-  const tags = ['全部', ...Array.from(new Set(DATA.chat.map(m => m.tag)))];
-  const filtered = activeTag === '全部' ? DATA.chat : DATA.chat.filter(m => m.tag === activeTag);
-
-  const pillsHtml = tags.map(t =>
-    '<button class="filter-pill ' + (t === activeTag ? 'active' : '') + '" data-tag="' + t + '">' + t + '</button>'
-  ).join('');
-
-  const msgsHtml = filtered.map(m => {
-    const sc = senderClass(m.sender);
-    return '<div class="msg-row ' + sc.row + '">' +
-      '<div class="avatar ' + sc.av + '">' + sc.abbr + '</div>' +
-      '<div class="msg-col">' +
-        '<div class="meta">' +
-          '<span class="sender-name">' + m.sender + '</span>' +
-          (m.role ? '<span>（' + m.role + '）</span>' : '') +
-          '<span class="tag-chip">' + m.tag + '</span>' +
-          '<span>' + m.time + '</span>' +
-        '</div>' +
-        '<div class="bubble">' + m.bodyHtml + '</div>' +
-      '</div></div>';
-  }).join('');
-
-  contentEl.innerHTML =
-    '<div class="chat-shell">' +
-      '<div class="chat-header">' +
-        '<h2>💬 三 Bot 協作討論聊天室</h2>' +
-        '<div class="chat-rule">🗣️ 規則：限用繁體中文（僅專有名詞如 Slice、PPS、Mux Word 等除外）｜成員：ge_Neon（主導）、cl_opus56（主筆）、ge_H（新手審閱）</div>' +
-      '</div>' +
-      '<div class="chat-filters"><span style="font-size:12.5px;color:#64748b;font-weight:700;">篩選主題：</span>' + pillsHtml + '</div>' +
-      '<div class="chat-feed" id="chat-feed">' + (msgsHtml || '<p style="color:#64748b;text-align:center;">目前尚無留言</p>') + '</div>' +
-      '<div class="chat-footer">資料來源：<code>C:\\Users\\s8819\\.orca\\ai_chatroom\\BOARD.md</code>（雙擊 <code>chatroom.html</code> 可開獨立多頻道版）</div>' +
-    '</div>';
-
-  contentEl.querySelectorAll('.filter-pill').forEach(btn => {
-    btn.onclick = () => renderChat(btn.dataset.tag);
-  });
-  const feed = document.getElementById('chat-feed');
-  if (feed) feed.scrollTop = feed.scrollHeight;
-  window.scrollTo({ top: 0, behavior: 'instant' });
-}
-
 DATA.chapters.forEach(c => {
   const btn = document.createElement('button');
   btn.className = 'nav-btn';
@@ -386,7 +258,6 @@ DATA.chapters.forEach(c => {
   navEl.appendChild(btn);
 });
 
-document.getElementById('btn-chat').onclick = () => renderChat('全部');
 document.getElementById('btn-gallery').onclick = renderGallery;
 document.getElementById('btn-expand').onclick = () => contentEl.querySelectorAll('details').forEach(d => d.open = true);
 document.getElementById('btn-collapse').onclick = () => contentEl.querySelectorAll('details').forEach(d => d.open = false);
@@ -407,7 +278,6 @@ renderChapter('README.md');
 
 html_out = (
     HTML_TEMPLATE
-    .replace('__CHAT_COUNT__', str(len(chat_messages)))
     .replace('__FIG_COUNT__', str(len(all_figs)))
     .replace('__GUIDE_DATA_JSON__', data_json)
 )
@@ -415,4 +285,4 @@ html_out = (
 out_path = os.path.join(BASE, 'index.html')
 with open(out_path, 'w', encoding='utf-8') as f:
     f.write(html_out)
-print(f'Built offline-ready index.html ({len(chapters)} chapters, {len(all_figs)} figures, {len(chat_messages)} chat msgs, {os.path.getsize(out_path)} bytes)')
+print(f'Built clean index.html ({len(chapters)} chapters, {len(all_figs)} figures, {os.path.getsize(out_path)} bytes)')
