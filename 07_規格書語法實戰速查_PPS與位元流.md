@@ -33,6 +33,13 @@
 > ⚠️ **必知地雷：`scale_increment_interval` 溢位問題（Table E-2 & E-3, p.143）**
 > 因為 `scale_increment_interval` 只有 **16 bits（最大值 65,535）**，如果 `slice_height` 切太高（例如 `2048×4096`），算出來的 interval 會超過 65,535 導致無法填入 PPS！此時必須依照 Table E-3 **把 `slice_height` 切小一點**（例如改為 `2048×2048`）。
 
+![圖 7-1：128-Byte PPS 實體記憶體地圖與 PPS4/PPS5 位元拆解](assets/fig_p07_01_pps_128byte_layout.png)
+
+**看圖重點**：
+1. 上半部每一格就是 1 byte，格內第一行是 PPS 編號，第二行是欄位簡稱。顏色對應上表的 8 大分群。
+2. `PPS4` 同時裝了好幾群的欄位，圖上只能塗一種顏色，實際內容請看左下角的逐 bit 拆解。
+3. 左下角的 `PPS4`、`PPS5` 怎麼算出來，下一節會一步一步示範。
+
 ---
 
 ## 7.2 跨 Byte 拼接與 Native 兩倍 bpp 實算（原 PDF Sec 4.1.1, p.55, 57–58）
@@ -47,12 +54,26 @@
    - 最高 2 bits 放入 **`PPS4[1:0]`** ＝ `00b`
    - 低 8 bits 放入 **`PPS5[7:0]`** ＝ `1000_0000b` ＝ **`0x80`**！
 
+**那整個 `PPS4` 是多少？** `bits_per_pixel` 只占 `PPS4` 的最低 2 bits，其餘 6 bits 是別的欄位。以共用算例（RGB 輸入、CBR）並**開啟 BP** 為例：
+
+| `PPS4` 的 bit | 欄位 | 值 | 原因 |
+| :--- | :--- | :--- | :--- |
+| `[7:6]` | `RESERVED` | `00` | 保留位元填 `0` |
+| `[5]` | `block_pred_enable` | `1` | 開啟 BP |
+| `[4]` | `convert_rgb` | `1` | RGB 輸入，要轉 YCoCg-R |
+| `[3]` | `simple_422` | `0` | 不是 Simple 4:2:2 |
+| `[2]` | `vbr_enable` | `0` | CBR |
+| `[1:0]` | `bits_per_pixel[9:8]` | `00` | 上面算出的最高 2 bits |
+
+合起來是 `0011_0000b` ＝ **`PPS4 = 0x30`**，下一個 byte 是 **`PPS5 = 0x80`**。用十六進位編輯器打開 PPS，在這個位置就會看到 `30 80`。
+
 ### 2. 實算一次：為什麼 Native 4:2:2 / 4:2:0 的 `bits_per_pixel` 要寫兩倍？（p.57–58）
 假設你一樣想用 **1920 寬** 的圖片，以實際碼率 **8 bpp** 壓縮 **Native 4:2:2** 影片：
 - 在 Native 4:2:2 下，PPS 的 `bits_per_pixel` 必須寫成目標實際 bpp 的 **兩倍**：$8.0 \times 2 = \mathbf{16.0}$（存入值 $16.0 \times 16 = \mathbf{256} = \text{0x100}$）。
 - 但同時計算 `chunk_size` 時，公式用的寬度減半（`(slice_width >> 1)`）：
   $$\text{chunk\_size} = \left\lceil \frac{16.0 \times (1920 \gg 1)}{8} \right\rceil = \left\lceil \frac{16.0 \times 960}{8} \right\rceil = \mathbf{1,920\text{ bytes}}$$
 - 你看！**「bpp 乘 2」和「寬度除以 2」剛好完美抵銷**，整條掃描線總傳輸量依然是紮紮實實的 `1,920 bytes`（相當於每顆實際像素 8 bits）！
+- 對應的欄位值：`0x100` 拆成 `PPS4[1:0] = 01b`、`PPS5 = 0x00`，並設 `PPS88[0]`（`native_422`）＝ `1`。
 
 ---
 
@@ -91,7 +112,7 @@ Y_syntax_element() {
     }
     next_flatness_group       // 【真正佔 2 bits！】指定 4 組中的哪一組要調降 QP
   }
-  prefix_Y                    // 【真正佔 1～15 bits！】DUS-VLC 尺寸前綴或 ICH Escape Code
+  prefix_Y                    // 【真正佔 1～15 bits！】DSU-VLC 尺寸前綴或 ICH Escape Code
   if (prefix_Y == escape_code) {
     if (!native_422) {
       ich_index[0]            // 【真正佔 5 bits！】(4:4:4/4:2:0 時放 Y 通道)第 1 顆像素 ICH 索引
@@ -103,6 +124,35 @@ Y_syntax_element() {
   }
 }
 ```
+
+### 看到一串 `0`，怎麼分辨是「加大尺寸」還是「切到 ICH」？（原 PDF Table 6-1, p.103）
+要先看**前一組**是什麼模式，因為同樣的位元在兩種情況下意思不同。
+
+**前一組是 P-mode**：先算出 Escape Code 的長度 `N = bits_per_component - qLevelY + 1 - adjPredictedSizeY`，再邊讀邊數 `0`：
+- 還沒數到 `N` 個就遇到 `1` → 這組是 **P-mode**，`0` 的個數就是尺寸要加大多少。
+- 連續數到 `N` 個 `0` → 這就是 **Escape Code**，這組是 **ICH-mode**。後面**沒有**結尾的 `1`，下一個 bit 已經是別的資料。
+
+例如 8 bpc、`qLevelY = 2`、`adjPredictedSizeY = 3`，`N = 8 - 2 + 1 - 3 = 4`：
+
+| 讀到的位元 | 意思 |
+| :--- | :--- |
+| `1` | P-mode，尺寸不變（3 bits） |
+| `01` | P-mode，加大 1（4 bits） |
+| `0001` | P-mode，加大 3（6 bits ＝ `8 - 2`，也就是 MPP） |
+| `0000` | **Escape Code，切到 ICH-mode** |
+
+**前一組是 ICH-mode**：最短的 `1` 被拿來表示「**繼續用 ICH**」。所以要切回 P-mode 時，前面得**多放 1 個 `0`**：
+- `1` → 繼續 ICH-mode
+- `01` → 切回 P-mode，尺寸不變
+- `001` → 切回 P-mode，加大 1
+- 加大到最大尺寸（MPP）時，結尾的 `1` 會省略，因為解碼端推得出來。
+
+完整的切換表見 [Part 4](04_位元流打包工廠_熵編碼與子串流多工.md) 4.4 節。
+
+> ⚠️ **16 bpc 的邊界情況（需對照 DSC C Model v1.57 確認）**
+> - Table 4-10（p.72）只替 `primaryQp == 0` 訂了特例：`prefix_Y` 最長 15 bits、禁用 ICH。
+> - 但 Table 6-3（p.125）裡，16 bpc 在 `primaryQp == 1` 和 `2` 時，`qLevelY` 同樣是 `0`。套用一般公式，Escape Code 是 `17 - adjPredictedSizeY` 個 `0`；當 `adjPredictedSizeY` 為 `0` 或 `1` 時，會超過 Table 4-9 標示的 15 bits 上限。
+> - 規格沒有說明這時怎麼處理，**實作前需對照 DSC C Model v1.57 確認**，不要自行套用 `primaryQp == 0` 的特例。
 
 ---
 
@@ -131,6 +181,14 @@ sequenceDiagram
 |  ASCII 檔頭辨識   |  完整 PPS0~PPS127  |  Chunk 0 -> Chunk 1 -> Chunk 2 -> ...        |
 +-------------------+--------------------+----------------------------------------------+
 ```
+
+![圖 7-2：.dsc 檔案 Big-Endian Hex 實體封包結構（CBR vs VBR）](assets/fig_p07_02_dsc_file_packet.png)
+
+**看圖重點**：
+1. 檔頭 `44 53 43 46` 是 `"DSCF"` 四個字母的 ASCII 碼。
+2. 檔頭占 4 bytes，所以 **檔案位址 ＝ PPS 編號 ＋ 4**。例如 `PPS4` 在檔案的 `0x0008`。圖中只挑重點 byte 畫出，沒畫到的 PPS byte 仍然存在。
+3. **CBR**：每個 Chunk 一樣長，1 個 Slice/行時可直接用 `0x0084 + n × chunk_size` 找到第 `n` 個 Chunk。
+4. **VBR**：每個 Chunk 前面多 2 bytes 的長度 `bytes_in_chunk`，要讀完長度才知道下一個 Chunk 在哪裡。長度可以是 `0`。圖中的 1312、0、1600 bytes 是示意數字。
 
 ---
 
@@ -165,11 +223,57 @@ sequenceDiagram
 | `PPS28–29` / `PPS30–31` | `nfl_bpg_offset` / `slice_bpg_offset` | 各 16b (11 frac*) | *規格格式與文字 11 vs 16 frac bits 矛盾，須對照 C Model |
 | `PPS32–33` / `PPS34–35` | `initial_offset` / `final_offset` | 各 16b Unsigned | `final_offset` 須符合 HRD 強制公式 |
 | `PPS36[4:0]` / `PPS37[4:0]` | `flatness_min_qp` / `flatness_max_qp` | 各 5b Unsigned | 高 3 bits 皆填 `0` |
-| `PPS38–87` | `rc_parameter_set` | 50 bytes | 見 Table 4-2 / 4-3（`rc_model_size`、`thresh`、`range_parameters`） |
-| `PPS88[1:0]` | `native_420` / `native_422` | 各 1b Flag | 僅 `0x2` 可為 `1`，不可同時為 `1`；`PPS88[7:2]` 填 `0` |
-| `PPS89[4:0]` | `second_line_bpg_offset` | 5b Unsigned | 僅 `native_420=1` 使用，否則為 `0` |
-| `PPS90–91` / `PPS92–93` | `nsl_bpg_offset` / `second_line_offset_adj` | 各 16b | 僅 `native_420=1` 使用，否則為 `0` |
+| `PPS38–87` | `rc_parameter_set` | 50 bytes | 逐 byte 位置見下一個折疊區 |
+| `PPS88[7:2]` | `RESERVED` | 6b | 填 `0` |
+| `PPS88[1]` | `native_420` | 1b Flag | `1`=啟用 Native 4:2:0；僅 v1.2（`0x2`）可用，且 `simple_422`、`native_422` 都須為 `0` |
+| `PPS88[0]` | `native_422` | 1b Flag | `1`=啟用 Native 4:2:2；僅 v1.2（`0x2`）可用，且 `simple_422`、`native_420` 都須為 `0` |
+| `PPS89[4:0]` | `second_line_bpg_offset` | 5b Unsigned | 僅 `native_420=1` 使用，否則為 `0`；`PPS89[7:5]` 填 `0` |
+| `PPS90–91` | `nsl_bpg_offset` | 16b (11 frac*) | 僅 `native_420=1` 使用，否則為 `0`；*同樣有 11 vs 16 frac bits 矛盾，須對照 C Model |
+| `PPS92–93` | `second_line_offset_adj` | 16b Unsigned（無小數位） | 僅 `native_420=1` 使用，否則為 `0` |
 | `PPS94–127` | `RESERVED` | 272 bits | 全部填 `0` |
+
+</details>
+
+<details>
+<summary>📐 進階規格對照：`rc_parameter_set`（PPS38–87）逐 byte 位置與 16-bit 封裝（原 PDF Table 4-2, p.62；Table 4-3, p.63；Table E-4/E-5, p.143–145）</summary>
+
+範例值取自 Table E-4，以及 Table E-5 的「8 bpp / 8 bpc」欄。
+
+| PPS 位址 | 欄位名稱 | 位元數 / 格式 | 範例值 → 填入的 byte |
+| :--- | :--- | :--- | :--- |
+| `PPS38–39` | `rc_model_size` | 16b Unsigned | `8192` → `0x20 0x00` |
+| `PPS40[7:4]` | `RESERVED` | 4b | 填 `0` |
+| `PPS40[3:0]` | `rc_edge_factor` | 4b（1 frac） | `3.0` → 存 `6` → `0x06` |
+| `PPS41[7:5]` | `RESERVED` | 3b | 填 `0` |
+| `PPS41[4:0]` | `rc_quant_incr_limit0` | 5b Unsigned | `11` → `0x0B` |
+| `PPS42[7:5]` | `RESERVED` | 3b | 填 `0` |
+| `PPS42[4:0]` | `rc_quant_incr_limit1` | 5b Unsigned | `11` → `0x0B` |
+| `PPS43[7:4]` | `rc_tgt_offset_hi` | 4b Unsigned | `3`，與下一欄合成 `0x33` |
+| `PPS43[3:0]` | `rc_tgt_offset_lo` | 4b Unsigned | `3` |
+| `PPS44–57` | `rc_buf_thresh[0..13]` | 14 × 8b | 第 `i` 個在 `PPS(44+i)`，填入「門檻 ÷ 64」，見下方 |
+| `PPS58–87` | `rc_range_parameters[0..14]` | 15 × 16b | 第 `i` 組在 `PPS(58+2i)` 與 `PPS(59+2i)`，見下方 |
+
+**`rc_buf_thresh[0..13]` 實際要填的 14 個 byte**：
+
+| 索引 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 門檻 | 896 | 1792 | 2688 | 3584 | 4480 | 5376 | 6272 | 6720 | 7168 | 7616 | 7744 | 7872 | 8000 | 8064 |
+| 填入值 | `0x0E` | `0x1C` | `0x2A` | `0x38` | `0x46` | `0x54` | `0x62` | `0x69` | `0x70` | `0x77` | `0x79` | `0x7B` | `0x7D` | `0x7E` |
+
+**每組 `rc_range_parameters` 的 16-bit 封裝**：
+
+| 16-bit 中的位置 | 欄位 | 格式 | 落在哪個 byte |
+| :--- | :--- | :--- | :--- |
+| `[15:11]` | `range_min_qp` | 5b Unsigned | 第 1 個 byte 的 `[7:3]` |
+| `[10:6]` | `range_max_qp` | 5b Unsigned | 第 1 個 byte 的 `[2:0]` ＋ 第 2 個 byte 的 `[7:6]` |
+| `[5:0]` | `range_bpg_offset` | 6b Signed（二補數） | 第 2 個 byte 的 `[5:0]` |
+
+- 第 0 組（min=0, max=4, offset=+2）：`00000_00100_000010b` ＝ `0x0102` → `PPS58 = 0x01`、`PPS59 = 0x02`
+- 第 14 組（min=12, max=13, offset=−12）：`01100_01101_110100b` ＝ `0x6374` → `PPS86 = 0x63`、`PPS87 = 0x74`
+
+*(Table 4-3 只列出三個欄位的順序與寬度，沒有寫明 bit 編號。上面是依「先列的放高位」推得，實作前需對照 DSC C Model v1.57 確認。)*
+
+⚠️ **`range_max_qp` 的上限**：DSC v1.1 且 `convert_rgb = 0` 時，必須小於 `13 + 2 * (bits_per_component – 8)`（Table 4-3, p.63）。
 
 </details>
 

@@ -39,6 +39,8 @@
 - **🪣 水桶 B（解碼端實體 Rate Buffer）**：螢幕端真正收位元流等待解碼的硬體記憶體；當水桶 A 滿時，理想下水桶 B 是空的（兩者互補）。
 - **🧮 水桶 C（RC 虛擬模型 `bufferFullness` / `rcModelFullness`）**：**兩端晶片裡面各跑一個一模一樣的「虛擬記帳本」**，專門用來算出下一組該用哪個 `QP`！它永遠站在編碼端視角記帳，跟實體記憶體大小不同（App C, p.137）。
 
+![圖 5-1：編碼端與解碼端的實體水位互補，RC 記帳本跟著編碼端](assets/fig_p05_01_three_buckets.png)
+
 ---
 
 ## 5.2 不傳 QP，解碼端怎麼能同步算出一樣的 QP？（原 PDF Sec 3.6, 7.3, p.43, 128）
@@ -56,15 +58,15 @@ sequenceDiagram
     ENC->>ENC: 編完 Group 0 (花 N bits，偵測 Flatness)
     ENC->>BS: 送出 Group 0 位元流 (+ Flatness 旗標)
     BS->>DEC: 收到並解開 Group 0 (也剛好耗用 N bits + 讀到 Flatness)
-    par 兩端平行計算下一組 QP
-        ENC->>ENC: 更新 bufferFullness (+N - 目標) -> 查 Range -> 算 QP
+    par 兩端平行計算後續 Group 的 QP
+        ENC->>ENC: 更新 bufferFullness (+N - 這段時間送走的 bit) -> 查 Range -> 算 QP
     and
-        DEC->>DEC: 更新 bufferFullness (+N - 目標) -> 查 Range -> 算 QP
+        DEC->>DEC: 更新 bufferFullness (+N - 這段時間送走的 bit) -> 查 Range -> 算 QP
     end
     Note over ENC,DEC: 兩端算出 100% 相同的 primaryQp 用於後續 Group！
 ```
 
-*(硬體小細節：為讓解碼器有充裕的時脈完成這套計算，規格特意在 Long-term RC 路徑留了多 1 個 Group Time 的管線空間，讓 Group 0 算出的參數去控制 Group 2/3，見 Fig 6-13, p.108。)*
+*(硬體小細節：為讓解碼器有充裕的時脈完成這套計算，規格特意在 Long-term RC 路徑留了多 1 個 Group Time 的管線空間，Group 0 的結果經短期 RC 影響 Group 2，經長期 RC 影響 Group 3，見 Fig 6-13, p.108。)*
 
 ---
 
@@ -91,20 +93,34 @@ sequenceDiagram
 
 **為什麼刻意要把「滿水位」放在 `0`？**（原 PDF Sec 6.8.2, p.113）
 因為等一下做線性轉換要乘上一個縮放倍率 `rcXformScale`（精度只有 3 個小數位，步階較粗，會有乘法量化誤差）：
-- 當乘法乘在 **`0` 附近**（滿水位危險區！）時：**`粗糙倍率 × 接近 0 = 誤差也幾乎是 0`**！這保證水桶快溢位時判斷絕對精準，不會爆掉！
-- 所有乘法誤差都被巧妙推到 `-8192`（空水位安全區）那邊去了，完全不痛不癢！
+- 當乘法乘在 **`0` 附近**（滿水位危險區！）時：**`粗糙倍率 × 接近 0 = 誤差也幾乎是 0`**！所以水桶快溢位時，判斷受到的影響最小。
+- 所有乘法誤差都被巧妙推到 `-8192`（空水位安全區）那邊去了，那裡離溢位最遠，影響較小。
+
+> ⚠️ **8192 是「RC 模型的刻度」，不是桶子容量**：`bufferFullness` 永遠是非負數，上限也不是 8192（5.5 節的算例是 15,744 bits）。會變成負數範圍的是轉換後的 `rcModelFullness`（p.107）。
 
 ### 3. 線性轉換 `Offset` 與 `Scale` 的三大任務（拆解 Fig 6-15, p.113–115）
 我們要把正數 `bufferFullness` 經過 `rcModelFullness = (rcXformScale * (bufferFullness + rcXformOffset)) >> 3` 轉成虛擬水位，目的只有三個：
 
-1. **任務一（開頭撐過初始延遲）**：Slice 一開始的前 `initial_xmit_delay` 期間只進不出，水位一路飆升。`Offset` 同步往下降（每組減 `3 * bpp`），同時 `Scale` 從高倍率（例如 `4.0`）慢慢降回 `1.0`，避免開頭剛起跑 RC 就被嚇到把 QP 拉爆！
+1. **任務一（開頭撐過初始延遲）**：前 `initial_xmit_delay` 期間只進不出，水位會一路上升，所以 `Offset` 同步往下降（每組減 `3 * bpp`）來抵銷。但 `Offset` 一開始離 `0` 太近，會讓可用範圍變短，所以 `Scale` 先放大（例如 `4.0`），再慢慢降回 `1.0`。
 2. **任務二（多給第一行與 4:2:0 第二行預算）**：第 1 行沒有上一行當參考，特別難壓；`Offset` 在第 1 行刻意多降一點（`first_line_bpg_offset`，預設 15 bpg），假裝水桶還沒那麼滿，讓第 1 行能大膽多花 bit 顧畫質，後面行數再靠 `nfl_bpg_offset` 慢慢把債還清。
-3. **任務三（結尾平穩收乾淨）**：Slice 快結束時，`Offset` 穩步爬升壓縮可用空間，並透過 `Scale` 逐漸放大（例如 ramp up 到 `2.0`），逼迫水位在最後一刻剛好收斂在 `initial_xmit_delay * bpp - numExtraMuxBits` 以下，不會留太多垃圾 0，也不會超支！
+3. **任務三（結尾平穩收乾淨）**：Slice 快結束時，**`Offset` 往上爬**，RC 會覺得桶子變滿而省 bit，讓真實水位收在 `initial_xmit_delay * bpp - numExtraMuxBits` 以下。`Offset` 上升又會讓可用範圍變短，所以 **`Scale` 跟著放大**把範圍撐回來。
+
+> 💡 **一句話分工：`Offset` 管水位，`Scale` 管尺的長度。** 規格寫明 Scale 的用途是避免 RC 模型的可用範圍縮小（p.113）。用共用算例（1920 寬、8 bpp／8 bpc）看「空桶」落在哪裡：
+>
+> | 時間 | 空桶加上 Offset | 不放大會怎樣 | 乘上 Scale 後 |
+> | :-- | :-- | :-- | :-- |
+> | 開頭 | `0 + (6144 - 8192) = -2048` | 空桶看起來已經 3/4 滿 | `-2048 × 4.0 = -8192`，正好是「空」 |
+> | 中段 | 約 `-8192` | 不用放大 | `× 1.0` |
+> | 結尾 | 約 `-3850` | 空桶看起來已經半滿 | `× 約 2.1`，回到約 `-8192` |
+>
+> *(結尾的數字是本指南估算：`numExtraMuxBits` 取保守值 246，沒有做 Mux Word 對齊微調。)*
+
+![圖 5-2：Offset 讓尺變短，Scale 把它拉回 -8192 到 0](assets/fig_p05_02_scale_ruler.png)
 
 ```text
 把 Fig 6-15 拆成兩段看就清楚了：
-  [階段 1：第 1 行首段]  真實水位向上衝 ──> Offset 向下幫它抵銷 + Scale 從高倍降回 1.0 ──> RC 感覺很穩！
-  [階段 2：第 2 行～結尾] Offset 慢慢把債還回來 ──> 尾聲 Scale 放大拉緊警覺 ──> 精準收在 4096 bits 內！
+  [階段 1：初始延遲期間] 真實水位向上衝 ──> Offset 向下抵銷；Scale 從高倍降回 1.0，保持尺的長度
+  [階段 2：第 2 行～結尾] Offset 慢慢往上爬，壓低水位 ──> Scale 放大，把變短的尺撐回來 ──> 收在 (4096 - numExtraMuxBits) bits 以下
 ```
 
 ---
@@ -115,23 +131,23 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    RC["rcModelFullness\n虛擬水位 (-8192 ~ 0)"] --> LT["長期 RC (Sec 6.8.3)\n查 14 個門檻分出 15 區\n決定「速限範圍」minQp ~ maxQp\n與目標調整 bpgOffset"]
-    LT --> ST["短期 RC (Sec 6.8.4)\n看上組花多少 bit：\n「踩油門或踩煞車」微調 stQp"]
-    ST --> FL["Flatness 覆寫 (Sec 6.8.5)\n前方一片平滑?\n強制急降 QP 防色帶!"]
-    FL --> OUT["最終 primaryQp\n(兩端同步送進量化器)"]
+    RC["rcModelFullness<br/>虛擬水位 (-8192 ~ 0)"] --> LT["長期 RC (Sec 6.8.3)<br/>查 14 個門檻分出 15 區<br/>決定「速限範圍」minQp ~ maxQp<br/>與目標調整 bpgOffset"]
+    LT --> ST["短期 RC (Sec 6.8.4)<br/>看上組花多少 bit：<br/>「踩油門或踩煞車」微調 stQp"]
+    ST --> FL["Flatness 覆寫 (Sec 6.8.5)<br/>前方一片平滑?<br/>強制急降 QP 防色帶!"]
+    FL --> OUT["最終 primaryQp<br/>(兩端同步送進量化器)"]
 ```
 
 ### 1. 長期 RC：15 個水位的「速限範圍」（Sec 6.8.3, Fig 6-16, p.116）
 利用 14 個門檻 `rc_buf_thresh[0..13]` 把 `-rc_model_size ～ 0` 切出 **Range 0 ～ Range 14** 共 15 個區間：
-- 水位越接近空（Range 0）：給予極低 `minQp/maxQp`（如 `0 ～ 4`），且 `bpgOffset = +2` 鼓勵多花 bit 把畫質做滿。
-- 水位越接近滿（Range 14）：收緊成高 `minQp/maxQp`（如 `12 ～ 13`），且 `bpgOffset = -12` 強力煞車省 bit。
+- 水位越接近空（Range 0）：給予極低 `minQp/maxQp`（8 bpp／8 bpc 為 `0 ～ 4`，Table E-5），且 `bpgOffset = +2` 鼓勵多花 bit 把畫質做滿。
+- 水位越接近滿（Range 14）：收緊成高 `minQp/maxQp`（同一設定下為 `12 ～ 13`），且 `bpgOffset = -12` 強力煞車省 bit。
 
 ### 2. 短期 RC：三條主路徑微調 `stQp`（Sec 6.8.4, Fig 6-17, p.117–120）
-拿到長期 RC 給的目標 bit 數 `rcTgtBitsGroup` 後，短期 RC 看前一組實際花掉多少 bit，決定往哪走：
+拿到長期 RC 給的目標 bit 數 `rcTgtBitsGroup` 後，短期 RC 會**先**檢查三種優先情況（Fig 6-17, p.118）：快塞爆（`bufferFullness + rcXformOffset > -172`，Native 4:2:2 為 `-224`）就直接用 `range_max_qp[14]`；快見底就用 `minQp`；再看是否處於省 bit 狀態（`bitSaveMode`）。都不成立，才看前一組實際花掉多少 bit，走下面三條路：
 - **花太多（`codedGroupSize > tgtPlusOffset` 且水位夠高）**：執行 **QP 調升邏輯（Fig 6-18）**，依超過的幅度把 `stQp` 往上加（踩煞車減碼率）。
 - **省太多（`codedGroupSize < tgtMinusOffset` 且 `rcSizeGroup < tgtMinusOffset`）**：代表畫面很容易壓，`stQp = prevQp - 1`（放鬆一點提升畫質）。
 - **剛好落在目標區間內**：維持 **`stQp = prevQp`** 不亂跳！
-*(註：當 `bufferFullness + rcXformOffset > -172`（Native 4:2:2 為 `-224`）代表快塞爆了，會直接鎖死在 `range_max_qp[14]`；DSC v1.2 起在連續使用 MPP 或高活動區還多了 `bitSaveMode` 省 bit 機制，細節收於折疊區。)*
+*(DSC v1.2 起在連續使用 MPP 或高活動區還多了 `bitSaveMode` 省 bit 機制，細節收於折疊區。)*
 
 ### 3. Flatness 覆寫：破除「平坦很好壓該省 bit」的誤區！（Sec 6.8.5, p.121–123）
 很多新手會直覺以為：「背景天空平滑很好壓，QP 可以拉高省 bit 吧？」
@@ -139,6 +155,9 @@ flowchart LR
 因此編碼器一旦預先偵測到前方「從複雜區進入平坦區」：
 - **有點平坦（Somewhat flat，`type = 0`）**：`primaryQp` 直接 **減 4**（最低到 0）。
 - **非常平坦（Very flat，`type = 1`）**：`primaryQp` 直接急降鎖定到極低值 **`veryFlatQp = 1 + 2 * (bpc - 8)`**（8 bpc 時直接變 **`1`**！）。
+- **兩個生效條件（p.123）**：
+  - QP 要在 `flatness_min_qp ～ flatness_max_qp` 之間才會送旗標（8 bpp／8 bpc 為 `3 ～ 12`）。
+  - `primaryQp` 已等於 `range_max_qp[14]`（快塞爆）時**不調降**，先保住緩衝區。
 - *(註：DSC v1.2 起，非首行的第 1 組也會在未超限時視同 Very flat 處理，Sec 6.8.5.2, p.123。)*
 
 ```text
@@ -147,7 +166,7 @@ QP
 12 |  *───*───* (高 QP 撐過複雜紋理)
  8 |          └─ (Somewhat flat: 減 4)
  4 |
- 1 |             └─────*───*───* (Very flat: 瞬間跳降到 1，徹底消滅漸層色帶！)
+ 1 |             └─────*───*───* (Very flat: 瞬間跳降到 1，大幅減少漸層色帶)
    +-----------------------------------> Group 時間
 ```
 
@@ -158,8 +177,8 @@ QP
 > 💡 **生活化比喻：看線上影片先緩衝再播放**
 >
 > **虛擬參考解碼器（HRD）** 就像一個標準化的「網路播片檢驗官」：
-> 1. 編碼端開機先憋 **`initial_xmit_delay`** 秒才開始往外發資料（避免一開始還沒存夠就斷貨）。
-> 2. 解碼端收到第一包後，也先憋 **`initial_dec_delay`** 秒把水桶裝到安全水位，再開始吐出畫面第一顆像素！
+> 1. 編碼端開機先憋 **`initial_xmit_delay`** 個像素時間才開始往外發資料（避免一開始還沒存夠就斷貨）。
+> 2. 解碼端收到第一包後，也先憋 **`initial_dec_delay`** 個像素時間把水桶裝到安全水位，再開始吐出畫面第一顆像素！
 > 3. 兩邊的緩衝時間加起來，就等於總緩衝延遲 `hrdDelay`——只要編碼端憋住＋解碼端憋住的總延遲固定，整個系統就永遠不斷糧也不溢位！
 
 ### 全書共用算例實戰：`1920` 寬、8 bpc RGB、8 bpp、一行 1 Slice（依據 Table E-1, E-2, E-4, E-5, p.141–144）
@@ -176,9 +195,9 @@ QP
    - `initial_xmit_delay = 512` pixel times（對應 $512 \times 8 = 4096$ bits）
    - `first_line_bpg_offset = 15` bits/group
    - `initial_scale_value`：公式 `8192 / (8192 - 6144) = 4.0`，因帶 3 個 fractional bits（$\times 8$），PPS 存入 **`32`**。
-   - `scale_decrement_interval`：`640 / (8 * (4.0 - 1.0)) = 640 / 24 ≈ 26` 組。
+   - `scale_decrement_interval`：`640 / (8 * (4.0 - 1.0)) = 640 / 24 ≈ 26.67` 組（規格沒寫取整方向，存成整數時需對照 DSC C Model v1.57 確認）。
 3. **推算 HRD Buffer 上限與兩端延遲（Table E-1 & E-2, p.141–142）**：
-   - **最小率緩衝區大小 `minRateBufferSize`**：
+   - **最小碼率緩衝區大小 `minRateBufferSize`**（Table E-1 給的是上界）：
      $$8192 - 6144 + \lceil 512 \times 8 \rceil + 640 \times 15 = 2048 + 4096 + 9600 = \mathbf{15,744\text{ bits}}$$
    - **總 HRD 延遲 `hrdDelay`**：
      $$\lceil 15,744 / 8 \rceil = \mathbf{1,968\text{ pixel times}}$$
@@ -199,7 +218,9 @@ QP
    - 因為每行有一段 `HBlank` 不能傳資料，傳輸線必須跑得比原本的理想速率 `R1` 更快（新速率 `R2 = P / (L - HBlank)`），在有效顯示時間內把整行的 bit 提早「衝刺送完」。
    - 提早到的 bit 會在 HBlank 期間塞在接收端等待，因此實務系統解碼開跑要多等一個 `HBlank`，實體緩衝區也要比理想模型多備好 **`HBlank * R1 * bpp` bits**（按像素速率 `R1` 換算之有效頻寬）才不會在衝刺結束前溢位！
 2. **一行 2 Slices / 4 Slices 同步平行解碼（Fig G-2, G-3, p.151–155）**：
-   - 還記得 Part 1 的交錯順序（`左 Chunk 1 → 右 Chunk 1 → 左 Chunk 2 → 右 Chunk 2`）嗎？為了讓 2 顆或 4 顆解碼器以「顯示速率的 1/2 或 1/4」平順地**連續吐出整條掃描線（part 1 接續 part 2 不中斷）**，**part 1 必須刻意延遲到貼齊「Chunk 2 剛進來才開始解的 part 2」前夕才動工**！
+   - 還記得 Part 1 的交錯順序（`左 Chunk 1 → 右 Chunk 1 → 左 Chunk 2 → 右 Chunk 2`）嗎？為了讓 2 顆或 4 顆解碼器以「顯示速率的 1/2 或 1/4」平順地**連續吐出整條掃描線（part 1 接續 part 2 不中斷）**，**part 1 必須刻意延後動工**，好讓 part 2 接得上。要等多久，看初始解碼延遲和 slice 寬度的關係：
+     - **2 Slices/Line（Fig G-2）**：part 2 等到自己的 **Chunk 2** 進來時開始解，part 1 對齊這個時間往前排。
+     - **4 Slices/Line（Fig G-3）**：這個例子的初始解碼延遲比一個 slice 還寬，part 2 要等到 **Chunk 3**（p.155），不能直接套用「等 Chunk 2」。
    - 因為延後動工、但 Chunk 1 已經提早收進來了，實體緩衝區必須容納這段刻意等待期間累積的資料（例如 2 Slices/Line 保守上界為多加 `(slice_width - initial_dec_delay) * bits_per_pixel` bits，App G.2.2, p.152）。
 
 ---
@@ -214,6 +235,10 @@ QP
 | **2** | **Table 4-1, p.59–60** vs **Sec 6.8.2, p.115** | `nfl_bpg_offset`、`slice_bpg_offset`、`nsl_bpg_offset` 的 Format 欄寫 `11 fractional bits`（Sec 6.8.2 亦寫 11 fractional bits），但 Table 4-1 Definition 卻寫 `rounded up to 16 fractional bits`。 | 依硬體欄位位元數與 Sec 6.8.2 應為 11 fractional bits，**需對照 DSC C Model v1.57 確認**。 |
 | **3** | **Annex G.2.2–G.2.3, p.152, 155** | 內文出現 `chunk_size * bits_per_pixel bits` 與 `(chunk_size - remainder...) * bits_per_pixel` 等寫法，把 `chunk_size` 當作像素數；但 PPS Table 4-1 (p.58) 定義 `chunk_size` 單位是 **byte**（此處文意實指一個 chunk 對應的 `slice_width` 像素數）。 | 引用時已加註單位區分。 |
 | **4** | **Table 4-1, p.58** vs **Sec 7.3, p.128** | `initial_dec_delay` 單位在 Table 4-1 寫 **pixel time**（原生 4:2:2/4:2:0 為 container pixel time），但 Sec 7.3 內文寫 `group times`。 | 依表格優先權採 **pixel time**（或 container pixel time）。 |
+| **5** | **Annex G.2.1, p.150** vs **Fig G-1, p.149** | 內文說接收端要多準備 `HBlank * R1` **bits**，但 `R1` 是像素速率，相乘得到的是像素數。Fig G-1 標的傳輸速率是 `R1 * bpp`。 | 內文疑似漏了 `* bpp`。本章依 Figure > Text 採 `HBlank * R1 * bpp`，**需對照 DSC C Model v1.57 確認**。 |
+| **6** | **Sec 4.2.2, p.65** vs **Sec 6.8.1, p.111** | p.65 說 CBR 只有 Slice 尾端的 Chunk 才需要補 `"0"`，前面的 Chunk 不需要。p.111 卻說 `adjustmentBits` 是讓 Chunk 對齊 byte 而填的 `"0"` bit，而且 CBR 每行都相同。 | 兩處說法不一致，不自行裁決，**需對照 DSC C Model v1.57 確認**。 |
+| **7** | **Sec 6.8.1, p.112** | 內文說用 `bitsClamped` 決定實際 Chunk 大小的方法見 **Sec 4.2.2**，但那一節講的是 CBR；VBR 的公式在 **Sec 4.2.3**（p.66）。 | 疑似章節編號誤植，查 VBR Chunk 大小請看 Sec 4.2.3。 |
+| **8** | **Sec 6.8.4, p.117** (`predActivity`) | `native_420` 那一行的 `MAX(predictedSize[0], predictedSize[1] + predictedSize[2];` 少了一個右括號。 | 疑似應為 `MAX(predictedSize[0], predictedSize[1] + predictedSize[2])`，**需對照 DSC C Model v1.57 確認**。 |
 
 ---
 
@@ -261,7 +286,7 @@ rcModelFullness = (rcXformScale * (bufferFullness + rcXformOffset)) >> 3;
 ```
 - **起始值**：`rcXformOffset = initial_offset - rc_model_size`（以 **11 fractional bits** 精確度運算）；`rcXformScale = initial_scale_value`。
 - **每個 Group 對 `rcXformOffset` 疊加的 6 條規則（p.113）**：
-  1. 初始延遲期內（`pixelCount <= initial_xmit_delay`）：**減** `bits_per_pixel * 3`
+  1. 初始延遲期間（p.113 沒寫明邊界那一像素算不算在內，需對照 DSC C Model v1.57 確認）：**減** `bits_per_pixel * 3`
   2. 整個 Slice 期間：**加** `slice_bpg_offset`
   3. Slice 第 1 行：**減** `first_line_bpg_offset`
   4. 非第 1 行（含第 2 行）：**加** `nfl_bpg_offset`
@@ -285,7 +310,7 @@ rcModelFullness = (rcXformScale * (bufferFullness + rcXformOffset)) >> 3;
    incrAmount     = (codedGroupSize - rcTgtBitsGroup) >> 1;
    ```
 2. **DSC v1.2 新增 `bitSaveMode`（p.117–118）**：
-   - 當非第 1 行且 Supergroup 無 Flatness 時追蹤：`mpSel >= 3` 連續兩組後 `bitSaveMode = 2`（強迫 `stQp = prevQp + 1`，上限暫放寬至 `adjustedMaxQp = MIN(2*bpc-1, maxQp+1)`）；若轉入 ICH 則至少維持 `bitSaveMode = 1`（`stQp = prevQp`）。
+   - 當非第 1 行且 Supergroup 無 Flatness 時追蹤：`mpSel >= 3` 連續兩組後 `bitSaveMode = 2`（強迫 `stQp = prevQp + 1`，上限暫放寬至 `adjustedMaxQp = MIN(2*bpc-1, maxQp+1)`）；若轉入 ICH 則至少維持 `bitSaveMode = 1`（`stQp = prevQp`）；高活動度（`predActivity >= bitSaveThresh`）時維持原值。
 3. **極高水位急煞與低水位（Fig 6-17, p.118）**：
    - 若 `bufferFullness + rcXformOffset > -172`（Native 4:2:2 為 `-224`）：直接設 `stQp = range_max_qp[14]`、`maxQp = range_max_qp[14]`。
    - 若 `dsc_version_minor == 2 && bufferFullness < 192`：直接設 `stQp = minQp`。
@@ -300,10 +325,10 @@ rcModelFullness = (rcXformScale * (bufferFullness + rcXformOffset)) >> 3;
 ### 1. Flatness 偵測細節（僅編碼端，Sec 6.8.5.1, Fig 6-19, p.121–122）
 - 以連續 4 個 Group 為 1 個 **Supergroup**（首個 Supergroup 從 Slice 第 2 組開始，搜尋不跨行）。
 - `flatnessDetThresh = 2 << (bits_per_component - 8)`；`flatQLevel = MapQpToQlevel(MAX(0, primaryQp - 4))`。
-- **Check 1**（含當前 Group 3 像素 + 右鄰 1 像素，共 4 像素）對所有分量測 `MAX() - MIN()`：
+- **Check 1**（左鄰 1 像素 + 當前 Group 3 像素，共 4 像素）對所有分量測 `MAX() - MIN()`：
   - 若 `<= flatnessDetThresh` → **Very flat**；
   - 否則若 `<= MAX(flatnessDetThresh, QuantDivisor[flatQLevel])` → **Somewhat flat**；
-  - 若都失敗，改用 **Check 2**（左 1 + 當前 3 + 右 2 共 6 像素，行尾單像素 Group 跳過 Check 2）再測一次。
+  - 若都失敗，改用 **Check 2**（當前 3 + 右 3，共 6 像素，行尾單像素 Group 跳過 Check 2）再測一次。
 - 四組內只要「前組非平、這組平（`!prevIsFlat && groupIsFlat`）」就標記該組（`next_flatness_flag = 1`）。
 
 ### 2. Table 6-3：QP → `qLevelY` / `qLevelC` 完整映射表（Sec 6.8.6, p.125）
@@ -364,7 +389,7 @@ rcModelFullness = (rcXformScale * (bufferFullness + rcXformOffset)) >> 3;
 
 ## 本章重點回顧
 
-1. **分清三個水桶**：實體編碼 Buffer、實體解碼 Buffer、以及兩端共算的 RC 虛擬模型（永遠用編碼端視角記帳，且把滿水位設在 `0` 以消除縮放誤差）。
+1. **分清三個水桶**：實體編碼 Buffer、實體解碼 Buffer、以及兩端共算的 RC 虛擬模型（永遠用編碼端視角記帳，且把滿水位設在 `0` 以降低縮放誤差的影響）。
 2. **兩端不傳 QP 也能同步**：全靠相同的初始參數、每組相同的 `codedGroupSize` / `rcSizeGroup`，以及唯一額外傳送的 Flatness 旗標。
 3. **三層控管 QP**：長期 RC 定區間速限、短期 RC 看耗費微調、Flatness 遇平滑漸層強制急降 QP 保護畫質不出現色帶。
 4. **HRD 與共用算例**：1920 寬 / 8 bpc RGB / 8 bpp / 1 slice/line 下，最小緩衝 `15,744 bits`、總延遲 `1,968`、編碼等待 `512`、解碼等待 `1,456` pixel times。
@@ -375,16 +400,19 @@ rcModelFullness = (rcXformScale * (bufferFullness + rcXformOffset)) >> 3;
 ## 新手自我檢核（點開看解答）
 
 <details>
-<summary>❓ Q1：既然兩端有相同的 RC 虛擬模型，為什麼不把 `bufferFullness` 直接設在 `0 ～ +8192`，非要減掉 8192 變成負數？</summary>
+<summary>❓ Q1：既然兩端有相同的 RC 虛擬模型，`bufferFullness` 本來就是非負數，為什麼還要轉成 `-8192 ～ 0` 的 `rcModelFullness`？</summary>
 
-為了消除線性轉換乘法帶來的精度誤差。線性轉換裡的倍率 `rcXformScale` 精度有限（只有 3 個小數位），把「滿水位（最容易溢位的危險區）」平移到數字 `0` 附近時，即使倍率有粗糙誤差，乘上接近 `0` 的數值後誤差還是接近 `0`，能確保在緩衝區快滿時提供最高精度的控管。
+為了讓乘法的精度誤差落在比較不危險的地方。`bufferFullness` 本身一直是非負數，變的是轉換後的 `rcModelFullness`。線性轉換裡的倍率 `rcXformScale` 精度有限（只有 3 個小數位），把「滿水位（最容易溢位的危險區）」平移到數字 `0` 附近時，即使倍率有粗糙誤差，乘上接近 `0` 的數值後誤差還是接近 `0`，所以緩衝區快滿時判斷最準。
 
 </details>
 
 <details>
 <summary>❓ Q2：Flatness 偵測既然偵測到後面是一大片「很平坦」的天空，為什麼反而把 `primaryQp` 直接降到 `1`，不怕把緩衝區塞爆嗎？</summary>
 
-不怕！因為平坦的純色或平滑漸層在 MMAP 預測下，預測值幾乎跟實際像素一模一樣（殘差不是 `0` 就是 `±1`）。就算 `QP` 降到 `1`（幾乎不量化），三個像素合起來也只需要極少 bit 就能編完，不但不會塞爆緩衝區，還能徹底防止平滑漸層出現一階一階的色帶瑕疵！
+通常不怕，原因有兩個：
+
+1. **平坦區本來就好壓**：純色或平滑漸層的預測通常很準，殘差很小，就算 QP 降到 `1` 也花不了多少 bit。
+2. **規格有煞車**：`primaryQp` 已等於 `range_max_qp[14]`（緩衝區快滿）時，不會執行 Flatness 調降（p.123）。
 
 </details>
 

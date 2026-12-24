@@ -9,7 +9,7 @@ CHAPTER_SPECS = [
     ('README.md', '🏠 主目錄與閱讀地圖', []),
     ('00_導讀與全書地圖.md', 'Part 0｜導讀與全書地圖', []),
     ('01_系統全貌與切片世界.md', 'Part 1｜系統全貌與切片世界', [
-        ('assets/fig_p01_02_two_trees.png', '圖 1-2：兩種切法，誰包誰（「畫面怎麼切」vs「位元怎麼打包」）'),
+        ('assets/fig_p01_02_two_trees.png', '圖 1-2：DSC 單位切分實體透視（「畫面像素怎麼切」vs「位元流怎麼打包」）'),
         ('assets/fig_p01_03_slice_padding_error.png', '圖 1-3：Slice 補邊規則（Padding）與傳輸錯誤隔離範圍'),
         ('assets/fig_p01_01_chunk_vs_line.png', '圖 1-1：Chunk 不等於「那一行的壓縮結果」（2 Slices/Line 時序）'),
     ]),
@@ -27,8 +27,13 @@ CHAPTER_SPECS = [
         ('assets/fig_p05_01_three_buckets.png', '圖 5-1：分清楚「三個水桶」（編碼實體、解碼實體與共算 RC 記帳本）'),
         ('assets/fig_p05_02_scale_ruler.png', '圖 5-2：Scale 的真正任務 — 把被 Offset 縮短的尺拉回 [-8192, 0]'),
     ]),
-    ('06_解碼端鏡像還原與硬體實作觀點.md', 'Part 6｜解碼端鏡像與硬體觀點', []),
-    ('07_規格書語法實戰速查_PPS與位元流.md', 'Part 7｜規格書語法速查（PPS/位元流）', []),
+    ('06_解碼端鏡像還原與硬體實作觀點.md', 'Part 6｜解碼端鏡像與硬體觀點', [
+        ('assets/fig_p06_01_decode_mirror_sync.png', '圖 6-1：解碼端雙色數值流（藍色反著做 vs 橘色同步重算 ＋ 綠色 ICH 旁路）'),
+    ]),
+    ('07_規格書語法實戰速查_PPS與位元流.md', 'Part 7｜規格書語法速查（PPS/位元流）', [
+        ('assets/fig_p07_01_pps_128byte_layout.png', '圖 7-1：128-Byte PPS 實體記憶體地圖與 PPS4/PPS5 位元拆解'),
+        ('assets/fig_p07_02_dsc_file_packet.png', '圖 7-2：.dsc 檔案 Big-Endian Hex 實體封包結構（CBR vs VBR）'),
+    ]),
     ('08_附錄_零基礎縮寫詞典與原文頁碼對照.md', '附錄｜縮寫詞典與原文頁碼對照', []),
 ]
 
@@ -38,7 +43,6 @@ for fname, label, figs in CHAPTER_SPECS:
     if os.path.exists(fpath):
         with open(fpath, 'r', encoding='utf-8') as f:
             md = f.read()
-        # Attach chapter figure strip if not already referenced inside the markdown
         missing_figs = [fg for fg in figs if fg[0] not in md]
         chapters.append({
             'id': fname,
@@ -53,8 +57,28 @@ for _, label, figs in CHAPTER_SPECS:
         if os.path.exists(os.path.join(BASE, s)):
             all_figs.append({'src': s, 'cap': c, 'chapter': label})
 
-data_json = json.dumps({'chapters': chapters, 'gallery': all_figs}, ensure_ascii=False)
-# Prevent </script> injection inside inline JSON
+# Parse shared AI chatroom (prefer global ai_chatroom/BOARD.md, fallback to collab/DISCUSSION_BOARD.md)
+shared_board = r'C:\Users\s8819\.orca\ai_chatroom\BOARD.md'
+board_path = shared_board if os.path.exists(shared_board) else os.path.join(BASE, 'collab', 'DISCUSSION_BOARD.md')
+chat_messages = []
+if os.path.exists(board_path):
+    with open(board_path, 'r', encoding='utf-8') as f:
+        board_md = f.read()
+    pattern = re.compile(
+        r'^###\s+\[([^\]]+)\]\s+([^\(（|\n]+?)(?:[\(（]([^\)）]+)[\)）])?\s*(?:\|\s*頻道[：:]\s*([^|\n]+?)\s*)?\|\s*標籤[：:]\s*([^\n]+)\n([\s\S]*?)(?=^###\s+\[|\Z)',
+        re.MULTILINE
+    )
+    for m in pattern.finditer(board_md):
+        ch_name = (m.group(4) or 'DSC_v1_2b').strip()
+        chat_messages.append({
+            'time': m.group(1).strip(),
+            'sender': m.group(2).strip(),
+            'role': (m.group(3) or '').strip(),
+            'tag': f'#{ch_name} · {m.group(5).strip()}',
+            'body': m.group(6).strip(),
+        })
+
+data_json = json.dumps({'chapters': chapters, 'gallery': all_figs, 'chat': chat_messages}, ensure_ascii=False)
 data_json = data_json.replace('</', '<\\/')
 
 html = f'''<!DOCTYPE html>
@@ -74,19 +98,26 @@ html = f'''<!DOCTYPE html>
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; font-family: "Microsoft JhengHei", "Noto Sans TC", system-ui, -apple-system, sans-serif;
     background: var(--bg); color: var(--text); display: flex; min-height: 100vh; line-height: 1.75; }}
-  aside {{ width: 290px; background: var(--sidebar); color: var(--sidebar-text); padding: 20px 16px;
+  aside {{ width: 295px; background: var(--sidebar); color: var(--sidebar-text); padding: 20px 16px;
     position: fixed; top: 0; bottom: 0; left: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }}
   aside h1 {{ font-size: 17px; margin: 0 0 4px; color: #fff; line-height: 1.4; }}
-  aside .sub {{ font-size: 12px; color: #94a3b8; margin-bottom: 14px; }}
+  aside .sub {{ font-size: 12px; color: #94a3b8; margin-bottom: 12px; }}
   .nav-btn {{ text-align: left; background: transparent; border: none; color: #cbd5e1; padding: 9px 12px;
     border-radius: 8px; cursor: pointer; font-size: 13.5px; font-family: inherit; transition: 0.15s; }}
   .nav-btn:hover {{ background: rgba(255,255,255,0.08); color: #fff; }}
   .nav-btn.active {{ background: var(--accent); color: #fff; font-weight: 700; }}
+  .chat-highlight-btn {{ display: flex; align-items: center; justify-content: space-between;
+    background: linear-gradient(135deg, #1e3a8a, #312e81); color: #fff; border: 1px solid #4f46e5;
+    padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 13.5px; font-weight: 700;
+    font-family: inherit; margin-bottom: 8px; transition: 0.15s; }}
+  .chat-highlight-btn:hover {{ filter: brightness(1.12); }}
+  .chat-highlight-btn.active {{ box-shadow: 0 0 0 2px #93c5fd; }}
+  .badge {{ background: #38bdf8; color: #0f172a; border-radius: 999px; padding: 1px 8px; font-size: 11.5px; font-weight: 800; }}
   .toolbar {{ margin-top: auto; padding-top: 14px; border-top: 1px solid #334155; display: flex; flex-direction: column; gap: 8px; }}
   .tool-btn {{ background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 8px;
     padding: 8px 10px; cursor: pointer; font-size: 12.5px; font-family: inherit; }}
   .tool-btn:hover {{ background: #334155; }}
-  main {{ margin-left: 290px; flex: 1; padding: 32px 44px 72px; max-width: 1060px; }}
+  main {{ margin-left: 295px; flex: 1; padding: 32px 44px 72px; max-width: 1080px; }}
   article {{ background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
     padding: 36px 44px; box-shadow: 0 2px 12px rgba(15,23,42,0.04); }}
   article h1 {{ font-size: 28px; border-bottom: 2px solid var(--accent); padding-bottom: 10px; margin-top: 0; color: #0f172a; }}
@@ -109,6 +140,38 @@ html = f'''<!DOCTYPE html>
   .fig-card {{ margin-bottom: 18px; }}
   .fig-card figcaption {{ font-size: 13.5px; color: var(--muted); text-align: center; margin-top: 4px; }}
   .mermaid {{ background: #fff; padding: 14px; border-radius: 10px; border: 1px solid var(--border); margin: 16px 0; text-align: center; overflow-x: auto; }}
+
+  /* Chat room UI */
+  .chat-shell {{ display: flex; flex-direction: column; border: 1px solid #cbd5e1; border-radius: 14px; overflow: hidden; background: #f1f5f9; }}
+  .chat-header {{ background: #0f172a; color: #fff; padding: 16px 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }}
+  .chat-header h2 {{ margin: 0; padding: 0; border: none; color: #fff; font-size: 18px; }}
+  .chat-rule {{ font-size: 12.5px; color: #93c5fd; }}
+  .chat-filters {{ background: #fff; padding: 10px 18px; border-bottom: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+  .filter-pill {{ border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; border-radius: 999px; padding: 4px 12px;
+    font-size: 12.5px; cursor: pointer; font-family: inherit; }}
+  .filter-pill.active {{ background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 700; }}
+  .chat-feed {{ padding: 20px; display: flex; flex-direction: column; gap: 16px; max-height: 70vh; overflow-y: auto; }}
+  .msg-row {{ display: flex; gap: 12px; align-items: flex-start; }}
+  .msg-row.is-neon {{ flex-direction: row-reverse; }}
+  .avatar {{ width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 13px; color: #fff; flex-shrink: 0; box-shadow: 0 2px 6px rgba(15,23,42,0.16); }}
+  .av-neon {{ background: linear-gradient(135deg, #2563eb, #4f46e5); }}
+  .av-opus {{ background: linear-gradient(135deg, #059669, #10b981); }}
+  .av-geh {{ background: linear-gradient(135deg, #d97706, #f59e0b); }}
+  .msg-col {{ max-width: 78%; display: flex; flex-direction: column; gap: 4px; }}
+  .msg-row.is-neon .msg-col {{ align-items: flex-end; }}
+  .msg-meta {{ font-size: 12px; color: #64748b; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }}
+  .sender-name {{ font-weight: 700; color: #0f172a; }}
+  .tag-chip {{ background: #e2e8f0; color: #334155; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }}
+  .bubble {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 16px;
+    box-shadow: 0 1px 4px rgba(15,23,42,0.05); font-size: 14.5px; line-height: 1.7; }}
+  .bubble p:first-child {{ margin-top: 0; }}
+  .bubble p:last-child {{ margin-bottom: 0; }}
+  .msg-row.is-neon .bubble {{ background: #eff6ff; border-color: #bfdbfe; }}
+  .msg-row.is-opus .bubble {{ background: #ecfdf5; border-color: #a7f3d0; }}
+  .msg-row.is-geh .bubble {{ background: #fffbeb; border-color: #fde68a; }}
+  .chat-footer {{ background: #fff; border-top: 1px solid #e2e8f0; padding: 10px 18px; font-size: 12.5px; color: #64748b; }}
+
   .lightbox {{ position: fixed; inset: 0; background: rgba(15,23,42,0.86); display: none; align-items: center; justify-content: center; z-index: 999; padding: 24px; cursor: zoom-out; }}
   .lightbox img {{ max-width: 96vw; max-height: 92vh; border-radius: 10px; background: #fff; }}
   @media (max-width: 900px) {{
@@ -116,6 +179,7 @@ html = f'''<!DOCTYPE html>
     body {{ flex-direction: column; }}
     main {{ margin-left: 0; padding: 16px; }}
     article {{ padding: 20px; }}
+    .msg-col {{ max-width: 90%; }}
   }}
   @media print {{
     aside {{ display: none; }}
@@ -128,6 +192,10 @@ html = f'''<!DOCTYPE html>
 <aside>
   <h1>📘 VESA DSC v1.2b</h1>
   <div class="sub">零基礎繁體中文完全指南</div>
+  <button class="chat-highlight-btn" id="btn-chat">
+    <span>💬 AI 討論聊天室</span>
+    <span class="badge">{len(chat_messages)}</span>
+  </button>
   <div id="nav"></div>
   <div class="toolbar">
     <button class="tool-btn" id="btn-gallery">🖼️ 精美圖解總覽（{len(all_figs)} 張）</button>
@@ -152,14 +220,21 @@ if (window.mermaid) {{
 }}
 
 function fallbackMd(md) {{
-  return '<pre style="white-space:pre-wrap;background:#fff;color:#1e293b;border:1px solid #e2e8f0">' +
-    md.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</pre>';
+  return '<p>' + md.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br/>') + '</p>';
+}}
+
+function clearActive() {{
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('btn-chat').classList.remove('active');
+  document.getElementById('btn-gallery').style.background = '#1e293b';
 }}
 
 function bindInteractions() {{
   contentEl.querySelectorAll('a[href]').forEach(a => {{
     const href = a.getAttribute('href');
-    if (DATA.chapters.some(c => c.id === href)) {{
+    if (href === 'collab/DISCUSSION_BOARD.md') {{
+      a.addEventListener('click', e => {{ e.preventDefault(); renderChat('全部'); }});
+    }} else if (DATA.chapters.some(c => c.id === href)) {{
       a.addEventListener('click', e => {{ e.preventDefault(); renderChapter(href); }});
     }}
   }});
@@ -173,11 +248,10 @@ function bindInteractions() {{
 
 async function renderChapter(id) {{
   const ch = DATA.chapters.find(c => c.id === id) || DATA.chapters[0];
+  clearActive();
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.id === ch.id));
-  document.getElementById('btn-gallery').style.background = '#1e293b';
 
   let html = window.marked ? marked.parse(ch.md) : fallbackMd(ch.md);
-  // Convert mermaid fenced blocks
   html = html.replace(/<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g, (_, code) => {{
     const decoded = code.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/\\n/g, '<br/>');
     return `<div class="mermaid">${{decoded}}</div>`;
@@ -200,11 +274,69 @@ async function renderChapter(id) {{
 }}
 
 function renderGallery() {{
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  clearActive();
   document.getElementById('btn-gallery').style.background = '#2563eb';
   contentEl.innerHTML = '<h1>🖼️ 精美繁中輔助圖解總覽（點擊圖片放大）</h1>' +
     DATA.gallery.map(g => `<figure class="fig-card"><h3>${{g.chapter}} — ${{g.cap}}</h3><img src="${{g.src}}" alt="${{g.cap}}"></figure>`).join('');
   bindInteractions();
+  window.scrollTo({{ top: 0, behavior: 'instant' }});
+}}
+
+function senderClass(name) {{
+  if (name.includes('Neon')) return {{ row: 'is-neon', av: 'av-neon', abbr: 'Neon' }};
+  if (name.includes('cl_opus')) return {{ row: 'is-opus', av: 'av-opus', abbr: 'cl56' }};
+  return {{ row: 'is-geh', av: 'av-geh', abbr: 'ge_H' }};
+}}
+
+function renderChat(activeTag) {{
+  clearActive();
+  document.getElementById('btn-chat').classList.add('active');
+  const tags = ['全部', ...Array.from(new Set(DATA.chat.map(m => m.tag)))];
+  const filtered = activeTag === '全部' ? DATA.chat : DATA.chat.filter(m => m.tag === activeTag);
+
+  const pillsHtml = tags.map(t =>
+    `<button class="filter-pill ${{t === activeTag ? 'active' : ''}}" data-tag="${{t}}">${{t}}</button>`
+  ).join('');
+
+  const msgsHtml = filtered.map(m => {{
+    const sc = senderClass(m.sender);
+    const bodyHtml = window.marked ? marked.parse(m.body) : fallbackMd(m.body);
+    return `
+      <div class="msg-row ${{sc.row}}">
+        <div class="avatar ${{sc.av}}">${{sc.abbr}}</div>
+        <div class="msg-col">
+          <div class="msg-meta">
+            <span class="sender-name">${{m.sender}}</span>
+            ${{m.role ? `<span>（${{m.role}}）</span>` : ''}}
+            <span class="tag-chip">${{m.tag}}</span>
+            <span>${{m.time}}</span>
+          </div>
+          <div class="bubble">${{bodyHtml}}</div>
+        </div>
+      </div>`;
+  }}).join('');
+
+  contentEl.innerHTML = `
+    <div class="chat-shell">
+      <div class="chat-header">
+        <div>
+          <h2>💬 三 Bot 協作討論聊天室</h2>
+          <div class="chat-rule">🗣️ 規則：限用繁體中文（僅專有名詞如 Slice、PPS、Mux Word 等除外）｜成員：ge_Neon（主導）、cl_opus56（主筆）、ge_H（新手審閱）</div>
+        </div>
+      </div>
+      <div class="chat-filters">
+        <span style="font-size:12.5px;color:#64748b;font-weight:700;">篩選主題：</span>
+        ${{pillsHtml}}
+      </div>
+      <div class="chat-feed" id="chat-feed">${{msgsHtml || '<p style="color:#64748b;text-align:center;">目前尚無留言</p>'}}</div>
+      <div class="chat-footer">資料來源：<code>collab/DISCUSSION_BOARD.md</code>（每輪協作後同步更新並重建本網頁）</div>
+    </div>`;
+
+  contentEl.querySelectorAll('.filter-pill').forEach(btn => {{
+    btn.onclick = () => renderChat(btn.dataset.tag);
+  }});
+  const feed = document.getElementById('chat-feed');
+  if (feed) feed.scrollTop = feed.scrollHeight;
   window.scrollTo({{ top: 0, behavior: 'instant' }});
 }}
 
@@ -217,6 +349,7 @@ DATA.chapters.forEach(c => {{
   navEl.appendChild(btn);
 }});
 
+document.getElementById('btn-chat').onclick = () => renderChat('全部');
 document.getElementById('btn-gallery').onclick = renderGallery;
 document.getElementById('btn-expand').onclick = () => contentEl.querySelectorAll('details').forEach(d => d.open = true);
 document.getElementById('btn-collapse').onclick = () => contentEl.querySelectorAll('details').forEach(d => d.open = false);
@@ -231,4 +364,4 @@ renderChapter('README.md');
 out_path = os.path.join(BASE, 'index.html')
 with open(out_path, 'w', encoding='utf-8') as f:
     f.write(html)
-print(f'Built index.html ({len(chapters)} chapters, {len(all_figs)} figures, {os.path.getsize(out_path)} bytes)')
+print(f'Built index.html ({len(chapters)} chapters, {len(all_figs)} figures, {len(chat_messages)} chat msgs, {os.path.getsize(out_path)} bytes)')
